@@ -1,0 +1,6 @@
+{
+  "name": "Weather Visualizer",
+  "description": "Weather visualizer with 3D miniature horizontal landmark clusters generated with Gemini for requested locations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
