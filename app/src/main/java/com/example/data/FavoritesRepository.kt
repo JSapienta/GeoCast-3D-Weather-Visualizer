@@ -97,7 +97,6 @@ class FavoritesRepository(private val context: Context) {
                     put("longitude", loc.longitude)
                     put("desc", loc.landmarkClusterDescription)
                     put("landmarks", JSONArray(loc.iconicLandmarks))
-                    put("drawableRes", loc.fallbackDrawableRes ?: -1)
                 }
             )
         }
@@ -113,19 +112,33 @@ class FavoritesRepository(private val context: Context) {
                 val landmarks = if (landmarksJson != null) {
                     (0 until landmarksJson.length()).map { j -> landmarksJson.getString(j) }
                 } else emptyList()
-                val resId = obj.optInt("drawableRes", -1)
+                val name = obj.getString("name")
                 LocationInfo(
-                    name = obj.getString("name"),
+                    name = name,
                     country = obj.optString("country", ""),
                     latitude = obj.getDouble("latitude"),
                     longitude = obj.getDouble("longitude"),
                     landmarkClusterDescription = obj.optString("desc", ""),
                     iconicLandmarks = landmarks,
-                    fallbackDrawableRes = if (resId > 0) resId else null
+                    fallbackDrawableRes = resolvePresetDrawable(name)
                 )
             }
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    private fun resolvePresetDrawable(cityName: String): Int? {
+        return when (cityName.trim().lowercase()) {
+            "paris" -> com.example.R.drawable.diorama_paris_cluster
+            "tokyo" -> com.example.R.drawable.diorama_tokyo_cluster
+            "new york" -> com.example.R.drawable.diorama_ny_cluster
+            "london" -> com.example.R.drawable.diorama_london_cluster
+            "san francisco" -> com.example.R.drawable.diorama_sf_cluster
+            "dubai" -> com.example.R.drawable.diorama_dubai_cluster
+            "sydney" -> com.example.R.drawable.diorama_sydney_cluster
+            "rome" -> com.example.R.drawable.diorama_rome_cluster
+            else -> null
         }
     }
 }

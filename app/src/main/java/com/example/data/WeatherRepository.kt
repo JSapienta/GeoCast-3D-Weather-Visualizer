@@ -234,7 +234,6 @@ class WeatherRepository {
                         }
 
                         val count = minOf(times?.length() ?: 0, 7)
-                        val dayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
                         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
                         val outDayFormat = java.text.SimpleDateFormat("EEE", java.util.Locale.US)
 
@@ -268,7 +267,7 @@ class WeatherRepository {
                         }
                     }
 
-                    // Hourly
+                    // Hourly (aligned from current local hour forward)
                     val hourlyJson = json.optJSONObject("hourly")
                     val hourlyList = mutableListOf<HourlyForecast>()
                     if (hourlyJson != null) {
@@ -277,21 +276,37 @@ class WeatherRepository {
                         val hCodes = hourlyJson.optJSONArray("weather_code")
                         val hPrecips = hourlyJson.optJSONArray("precipitation_probability")
 
-                        val count = minOf(hTimes?.length() ?: 0, 24)
-                        for (i in 0 until count step 2) {
+                        val totalHours = hTimes?.length() ?: 0
+                        val currentHourPrefix = current.optString("time", "").take(13) // YYYY-MM-DDTHH
+                        var startIdx = 0
+                        if (currentHourPrefix.isNotBlank() && totalHours > 0) {
+                            for (idx in 0 until totalHours) {
+                                val tStr = hTimes?.optString(idx, "") ?: ""
+                                if (tStr.take(13) >= currentHourPrefix) {
+                                    startIdx = idx
+                                    break
+                                }
+                            }
+                        }
+                        val endIdx = minOf(startIdx + 24, totalHours)
+                        for (i in startIdx until endIdx step 2) {
                             val tString = hTimes?.optString(i, "") ?: ""
                             val hTemp = hTemps?.optDouble(i, temp) ?: temp
                             val hCode = hCodes?.optInt(i, weatherCode) ?: weatherCode
                             val precip = hPrecips?.optInt(i, 0) ?: 0
                             val hourPart = if (tString.contains("T")) {
                                 tString.substringAfter("T").take(5)
-                            } else "${(i * 2) % 24}:00"
+                            } else {
+                                "${i % 24}:00"
+                            }
+                            val hourInt = hourPart.substringBefore(":").toIntOrNull() ?: 12
+                            val hourIsDay = hourInt in 6..19
 
                             hourlyList.add(
                                 HourlyForecast(
-                                    time = if (i == 0) "Now" else hourPart,
+                                    time = if (i == startIdx) "Now" else hourPart,
                                     temperature = hTemp,
-                                    condition = mapWmoCode(hCode, true),
+                                    condition = mapWmoCode(hCode, hourIsDay),
                                     precipitationChance = precip
                                 )
                             )
@@ -450,7 +465,6 @@ class WeatherRepository {
     }
 
     private fun getCuratedDaily(baseTemp: Double, baseCondition: WeatherCondition): List<DailyForecast> {
-        val calendar = java.util.Calendar.getInstance()
         val outDayFormat = java.text.SimpleDateFormat("EEE", java.util.Locale.US)
         val days = (0 until 7).map { offset ->
             if (offset == 0) {

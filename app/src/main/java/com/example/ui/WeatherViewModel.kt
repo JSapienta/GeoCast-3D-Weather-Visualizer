@@ -147,7 +147,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         locationNotice = err.message ?: "Unable to read GPS location. Check device Location settings."
                     )
                 }
-                if (_uiState.value.weatherData == null) {
+                if (_uiState.value.currentDeviceLocation == null) {
                     loadLocationData(_uiState.value.selectedLocation, forceRefresh = false)
                 }
             }

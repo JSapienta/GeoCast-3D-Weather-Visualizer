@@ -527,6 +527,8 @@ fun HeroSunBeamOverlay(
     val alphaScale = if (isIntense) 1f else 0.55f
     Box(
         modifier = modifier.drawWithCache {
+            val minDim = size.minDimension
+            val safeRadius = (minDim * 0.52f).coerceAtLeast(1f)
             val sunPos = Offset(size.width * 0.84f, size.height * 0.20f)
             val glowBrush = Brush.radialGradient(
                 colors = listOf(
@@ -536,12 +538,13 @@ fun HeroSunBeamOverlay(
                     Color.Transparent
                 ),
                 center = sunPos,
-                radius = size.minDimension * 0.52f
+                radius = safeRadius
             )
             onDrawBehind {
+                if (minDim <= 1f) return@onDrawBehind
                 drawCircle(
                     brush = glowBrush,
-                    radius = size.minDimension * 0.52f,
+                    radius = safeRadius,
                     center = sunPos
                 )
             }

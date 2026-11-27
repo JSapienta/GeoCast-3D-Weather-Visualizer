@@ -280,9 +280,10 @@ fun AnimatedWeatherSkyEmblem(
         Box(contentAlignment = Alignment.Center) {
             if (isSunPrimary || isSunLikely) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (size.minDimension <= 1f) return@Canvas
                     val cx = if (isSunPrimary) size.width * 0.5f else size.width * 0.62f
                     val cy = if (isSunPrimary) size.height * 0.5f else size.height * 0.38f
-                    val sunRadius = if (isSunPrimary) size.minDimension * 0.22f else size.minDimension * 0.16f
+                    val sunRadius = (if (isSunPrimary) size.minDimension * 0.22f else size.minDimension * 0.16f).coerceAtLeast(1f)
                     val center = Offset(cx, cy)
 
                     // Volumetric golden halo
