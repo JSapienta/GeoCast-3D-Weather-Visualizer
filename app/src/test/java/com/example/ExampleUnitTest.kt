@@ -67,5 +67,56 @@ class ExampleUnitTest {
             R.drawable.img_weather_rainy_people,
             com.example.ui.components.selectWeatherPeopleDrawable(com.example.model.WeatherCondition.RAINY)
         )
+        assertTrue(weather.sunProgressFraction in 0f..1f)
+        assertTrue(weather.daily.all { it.sunrise.isNotBlank() && it.sunset.isNotBlank() })
+        assertEquals("Mobile Data", com.example.model.NetworkConnectionType.CELLULAR.label)
+    }
+
+    @Test
+    fun testLocalDelicaciesForCitiesAndUserLocations() {
+        val weatherRepo = WeatherRepository()
+        val delicaciesRepo = com.example.data.LocalDelicaciesRepository()
+
+        val paris = weatherRepo.popularLocations.first { it.name == "Paris" }
+        val parisDelicacies = delicaciesRepo.getInstantDelicacies(
+            paris,
+            com.example.model.WeatherCondition.SUNNY
+        )
+        assertEquals("Paris", parisDelicacies.locationName)
+        assertTrue(parisDelicacies.delicacies.any { it.name.contains("Croissant", ignoreCase = true) })
+        assertTrue(parisDelicacies.delicacies.all { it.whereToFind.isNotBlank() && it.weatherMatchNote.isNotBlank() })
+
+        val lagos = com.example.model.LocationInfo(
+            name = "Lagos",
+            country = "Nigeria",
+            latitude = 6.5244,
+            longitude = 3.3792,
+            landmarkClusterDescription = "Lagos Lagoon skyline",
+            iconicLandmarks = listOf("Lekki-Ikoyi Link Bridge"),
+            isCurrentLocation = true
+        )
+        val lagosDelicacies = delicaciesRepo.getInstantDelicacies(
+            lagos,
+            com.example.model.WeatherCondition.RAINY
+        )
+        assertEquals("Lagos", lagosDelicacies.locationName)
+        assertTrue(lagosDelicacies.delicacies.any { it.name.contains("Suya", ignoreCase = true) })
+        assertTrue(lagosDelicacies.delicacies.any { it.whereToFind.contains("Lagos") })
+
+        val customSpot = com.example.model.LocationInfo(
+            name = "Reykjavik",
+            country = "Iceland",
+            latitude = 64.1466,
+            longitude = -21.9426,
+            landmarkClusterDescription = "Nordic coastal harbor",
+            iconicLandmarks = listOf("Hallgrímskirkja"),
+            isCurrentLocation = true
+        )
+        val customDelicacies = delicaciesRepo.getInstantDelicacies(
+            customSpot,
+            com.example.model.WeatherCondition.SNOWY
+        )
+        assertTrue(customDelicacies.delicacies.size >= 4)
+        assertTrue(customDelicacies.delicacies.any { it.whereToFind.contains("Reykjavik") })
     }
 }

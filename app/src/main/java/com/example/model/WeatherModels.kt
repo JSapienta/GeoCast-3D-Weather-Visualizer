@@ -18,6 +18,13 @@ enum class WeatherCondition(
     SUNSET("Golden Sunset", true)
 }
 
+enum class NetworkConnectionType(val label: String) {
+    WIFI("Wi-Fi"),
+    CELLULAR("Mobile Data"),
+    OTHER("Online"),
+    OFFLINE("Offline")
+}
+
 data class LocationInfo(
     val name: String,
     val country: String,
@@ -46,7 +53,10 @@ data class DailyForecast(
     val condition: WeatherCondition,
     val minTemp: Double,
     val maxTemp: Double,
-    val precipitationChance: Int
+    val precipitationChance: Int,
+    val uvIndexMax: Double = 0.0,
+    val sunrise: String = "",
+    val sunset: String = ""
 )
 
 data class WeatherData(
@@ -69,7 +79,14 @@ data class WeatherData(
     val sunrise: String,
     val sunset: String,
     val hourly: List<HourlyForecast>,
-    val daily: List<DailyForecast>
+    val daily: List<DailyForecast>,
+    val isLive: Boolean = false,
+    val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
+    val utcOffsetSeconds: Int = 0,
+    val cloudCoverPercent: Int = 0,
+    val precipitationMm: Double = 0.0,
+    val pm25: Double = 0.0,
+    val sunProgressFraction: Float = 0.55f
 )
 
 data class GeminiDioramaStyle(
@@ -105,6 +122,22 @@ data class GeminiWeatherAdvice(
     val bestWindowTip: String = "",
     val landmarkTip: String = "",
     val summary: String = "",
+    val error: String? = null
+)
+
+data class LocalDelicacy(
+    val name: String,
+    val category: String,
+    val description: String,
+    val weatherMatchNote: String,
+    val whereToFind: String
+)
+
+data class LocalDelicaciesState(
+    val isLoading: Boolean = false,
+    val locationName: String = "",
+    val delicacies: List<LocalDelicacy> = emptyList(),
+    val isAiEnriched: Boolean = false,
     val error: String? = null
 )
 

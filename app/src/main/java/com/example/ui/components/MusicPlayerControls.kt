@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,7 +59,7 @@ fun MusicHeaderPill(
     Surface(
         onClick = onToggleExpand,
         modifier = modifier
-            .height(52.dp)
+            .height(48.dp)
             .testTag("music_pill_button"),
         shape = CircleShape,
         color = if (musicState.isPlaying) Color(0x660284C7) else Color.Black.copy(alpha = 0.45f),
@@ -129,7 +131,11 @@ private fun AnimatedEqualizerBars() {
             Box(
                 modifier = Modifier
                     .width(3.dp)
-                    .height((14f * frac).dp)
+                    .height(14.dp)
+                    .graphicsLayer {
+                        scaleY = frac
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                    }
                     .clip(RoundedCornerShape(2.dp))
                     .background(Color(0xFF67E8F9))
             )

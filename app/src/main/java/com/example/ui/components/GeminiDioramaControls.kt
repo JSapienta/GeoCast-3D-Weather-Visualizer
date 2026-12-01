@@ -1,9 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -42,17 +38,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.GeminiDioramaState
 import com.example.model.LocationInfo
-
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.draw.clip
 import com.example.model.SceneRealismMode
 import com.example.model.WeatherCondition
 
 @Composable
 fun GeminiDioramaControls(
     location: LocationInfo,
-    condition: WeatherCondition,
+    @Suppress("UNUSED_PARAMETER") condition: WeatherCondition,
     dioramaState: GeminiDioramaState,
     realismMode: SceneRealismMode,
     selectedAtmosphere: String,
@@ -116,64 +108,49 @@ fun GeminiDioramaControls(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Live 3D Diorama Preview right inside the Studio card so changes are immediately visible
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(128.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                    .clickable(onClick = onOpenFullscreen)
+            // Sleek active render summary + quick fullscreen inspect trigger
+            Surface(
+                onClick = onOpenFullscreen,
+                shape = RoundedCornerShape(14.dp),
+                color = Color.Black.copy(alpha = 0.34f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                DioramaArtworkLayer(
-                    location = location,
-                    condition = condition,
-                    dioramaState = dioramaState,
-                    realismMode = realismMode,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
-                            )
-                        )
-                )
                 Row(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = dioramaState.customStyle?.highlightTag ?: realismMode.label,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val captionText = dioramaState.customStyle?.sceneCaption?.ifBlank {
+                            location.landmarkClusterDescription
+                        } ?: location.landmarkClusterDescription
+                        Text(
+                            text = captionText,
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            maxLines = 2
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = dioramaState.customStyle?.highlightTag ?: "3D Landmark Showcase",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Tap to inspect 3D",
+                        text = "Inspect 3D ↗",
                         color = Color(0xFF67E8F9),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-            }
-
-            if (!dioramaState.customStyle?.sceneCaption.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = dioramaState.customStyle?.sceneCaption.orEmpty(),
-                    color = Color(0xFFE0F2FE),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
-                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))

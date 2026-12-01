@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +51,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.WeatherCondition
 import com.example.model.WeatherData
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -66,8 +71,24 @@ fun CurrentWeatherCard(
     modifier: Modifier = Modifier
 ) {
     val showSunDisplay = weather.condition == WeatherCondition.SUNNY ||
-            weather.condition == WeatherCondition.SUNSET ||
-            weather.likelyNextCondition == WeatherCondition.SUNNY
+        weather.condition == WeatherCondition.SUNSET ||
+        weather.likelyNextCondition == WeatherCondition.SUNNY
+
+    val localCityTime = remember(weather.utcOffsetSeconds, weather.lastUpdatedEpochMs, weather.isLive) {
+        if (!weather.isLive) {
+            null
+        } else {
+            val tz = TimeZone.getTimeZone("GMT")
+            tz.rawOffset = weather.utcOffsetSeconds * 1000
+            val sdf = SimpleDateFormat("EEE, HH:mm", Locale.getDefault())
+            sdf.timeZone = tz
+            sdf.format(Date(System.currentTimeMillis()))
+        }
+    }
+
+    val homeComfortNote = remember(weather) {
+        buildComfortBriefing(weather)
+    }
 
     Surface(
         modifier = modifier
@@ -91,7 +112,7 @@ fun CurrentWeatherCard(
                 .fillMaxWidth()
                 .padding(20.dp)
         ) {
-            // Location and Current/Live Badge
+            // Location, Local Time and Live Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -112,25 +133,43 @@ fun CurrentWeatherCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${weather.location.name}, ${weather.location.country}",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column {
+                        Text(
+                            text = "${weather.location.name}, ${weather.location.country}",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (localCityTime != null) {
+                            Text(
+                                text = "Local time $localCityTime",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                 }
 
                 Surface(
-                    color = if (weather.location.isCurrentLocation) {
-                        Color(0x3334D399)
-                    } else {
-                        Color.White.copy(alpha = 0.15f)
+                    color = when {
+                        weather.location.isCurrentLocation && weather.isLive -> Color(0x3334D399)
+                        weather.isLive -> Color(0x3338BDF8)
+                        else -> Color.White.copy(alpha = 0.15f)
                     },
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = if (weather.location.isCurrentLocation) "Your Location" else "Live Forecast",
-                        color = if (weather.location.isCurrentLocation) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.9f),
+                        text = when {
+                            weather.location.isCurrentLocation && weather.isLive -> "Your Live Spot"
+                            weather.location.isCurrentLocation -> "Your Location"
+                            weather.isLive -> "Live Data"
+                            else -> "Cached Preview"
+                        },
+                        color = when {
+                            weather.location.isCurrentLocation -> Color(0xFF6EE7B7)
+                            weather.isLive -> Color(0xFF7DD3FC)
+                            else -> Color.White.copy(alpha = 0.9f)
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
@@ -146,7 +185,7 @@ fun CurrentWeatherCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = formatTemp(weather.temperature, isCelsius),
                         color = Color.White,
@@ -161,7 +200,18 @@ fun CurrentWeatherCard(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Text(
+                        text = homeComfortNote,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
                 }
+
+                Spacer(modifier = Modifier.width(12.dp))
 
                 AnimatedWeatherSkyEmblem(
                     condition = weather.condition,
@@ -172,7 +222,7 @@ fun CurrentWeatherCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Likely Weather Outlook Strip (Highlights Sun/Rain/Snow now or expected soon)
+            // Likely Weather Outlook Strip
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -248,6 +298,25 @@ fun CurrentWeatherCard(
     }
 }
 
+private fun buildComfortBriefing(weather: WeatherData): String {
+    return when {
+        weather.condition == WeatherCondition.RAINY || weather.condition == WeatherCondition.STORMY ->
+            "Wet conditions outside • Grab an umbrella & waterproof layer."
+        weather.condition == WeatherCondition.SNOWY ->
+            "Cold wintry air • Bundle up with a warm coat & traction."
+        weather.uvIndex >= 6 ->
+            "Strong UV (${weather.uvIndex}) • Sunglasses & sunscreen recommended."
+        weather.feelsLike >= 30.0 ->
+            "Warm & bright outside • Stay hydrated in light breathable wear."
+        weather.feelsLike <= 10.0 ->
+            "Crisp & chilly air • A warm jacket will keep you comfortable."
+        weather.windSpeed >= 25.0 ->
+            "Breezy gusts (${weather.windSpeed.roundToInt()} km/h ${weather.windDirection}) • Light windbreaker helps."
+        else ->
+            "Comfortable atmosphere • Great conditions to head outside."
+    }
+}
+
 @Composable
 fun AnimatedWeatherSkyEmblem(
     condition: WeatherCondition,
@@ -286,7 +355,6 @@ fun AnimatedWeatherSkyEmblem(
                     val sunRadius = (if (isSunPrimary) size.minDimension * 0.22f else size.minDimension * 0.16f).coerceAtLeast(1f)
                     val center = Offset(cx, cy)
 
-                    // Volumetric golden halo
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
@@ -301,7 +369,6 @@ fun AnimatedWeatherSkyEmblem(
                         center = center
                     )
 
-                    // Rotating sunbeams
                     val rayCount = 8
                     val baseAngle = pulse * 360f
                     for (i in 0 until rayCount) {
@@ -323,7 +390,6 @@ fun AnimatedWeatherSkyEmblem(
                         )
                     }
 
-                    // Radiant 3D sun sphere
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(Color(0xFFFFFBEB), Color(0xFFFACC15), Color(0xFFEA580C)),

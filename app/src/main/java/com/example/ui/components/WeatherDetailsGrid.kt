@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,19 +25,47 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.WeatherData
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun WeatherDetailsGrid(
     weather: WeatherData,
     modifier: Modifier = Modifier
 ) {
+    val uvLabel = when {
+        weather.uvIndex <= 2 -> "Low exposure"
+        weather.uvIndex <= 5 -> "Moderate UV"
+        weather.uvIndex <= 7 -> "High • Protection advised"
+        else -> "Very High • Seek shade"
+    }
+
+    val aqiLabel = when {
+        weather.airQualityIndex <= 50 -> "Good"
+        weather.airQualityIndex <= 100 -> "Moderate"
+        weather.airQualityIndex <= 150 -> "Sensitive groups"
+        else -> "Unhealthy"
+    }
+
+    val visibilitySubtitle = when {
+        weather.visibility >= 10.0 -> "Crystal-clear horizon"
+        weather.visibility >= 5.0 -> "Good visibility"
+        else -> "Reduced mist/haze"
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -52,15 +81,21 @@ fun WeatherDetailsGrid(
                 iconTint = Color(0xFF38BDF8),
                 title = "HUMIDITY",
                 value = "${weather.humidity}%",
-                subtitle = if (weather.humidity > 60) "Humid conditions" else "Optimal comfort",
+                subtitle = if (weather.precipitationMm > 0.0) {
+                    "Rain ${weather.precipitationMm} mm"
+                } else if (weather.humidity > 65) {
+                    "Humid • Clouds ${weather.cloudCoverPercent}%"
+                } else {
+                    "Comfortable • Clouds ${weather.cloudCoverPercent}%"
+                },
                 modifier = Modifier.weight(1f)
             )
             DetailCard(
                 icon = Icons.Default.Air,
                 iconTint = Color(0xFF34D399),
                 title = "WIND",
-                value = "${weather.windSpeed} km/h",
-                subtitle = "Direction ${weather.windDirection}",
+                value = "${weather.windSpeed.roundToInt()} km/h",
+                subtitle = "Blowing from ${weather.windDirection}",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -74,7 +109,7 @@ fun WeatherDetailsGrid(
                 iconTint = Color(0xFFFBBF24),
                 title = "UV INDEX",
                 value = "${weather.uvIndex}",
-                subtitle = if (weather.uvIndex >= 6) "High protection needed" else "Moderate exposure",
+                subtitle = uvLabel,
                 modifier = Modifier.weight(1f)
             )
             DetailCard(
@@ -82,7 +117,11 @@ fun WeatherDetailsGrid(
                 iconTint = Color(0xFFA78BFA),
                 title = "AIR QUALITY",
                 value = "AQI ${weather.airQualityIndex}",
-                subtitle = "Clean air status",
+                subtitle = if (weather.pm25 > 0.0) {
+                    "$aqiLabel • PM2.5 ${"%.1f".format(weather.pm25)}"
+                } else {
+                    "$aqiLabel air quality"
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -96,7 +135,7 @@ fun WeatherDetailsGrid(
                 iconTint = Color(0xFFF472B6),
                 title = "PRESSURE",
                 value = "${weather.pressure} hPa",
-                subtitle = "Barometric pressure",
+                subtitle = if (weather.pressure >= 1016) "High pressure • Stable" else "Barometric pressure",
                 modifier = Modifier.weight(1f)
             )
             DetailCard(
@@ -104,12 +143,12 @@ fun WeatherDetailsGrid(
                 iconTint = Color(0xFF67E8F9),
                 title = "VISIBILITY",
                 value = "${weather.visibility} km",
-                subtitle = "Clear horizon line",
+                subtitle = visibilitySubtitle,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        // Sunrise & Sunset Card with Solar Arc Visualizer
+        // Sunrise & Sunset Card with Real-Time Solar Arc Position
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -121,7 +160,7 @@ fun WeatherDetailsGrid(
                     .fillMaxWidth()
                     .padding(16.dp)
             ) {
-                androidx.compose.foundation.Canvas(
+                Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -133,39 +172,39 @@ fun WeatherDetailsGrid(
                     val horizonY = h - 6f
                     drawLine(
                         color = Color.White.copy(alpha = 0.2f),
-                        start = androidx.compose.ui.geometry.Offset(0f, horizonY),
-                        end = androidx.compose.ui.geometry.Offset(w, horizonY),
+                        start = Offset(0f, horizonY),
+                        end = Offset(w, horizonY),
                         strokeWidth = 2f
                     )
                     drawArc(
-                        brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        brush = Brush.horizontalGradient(
                             listOf(Color(0xFFFBBF24), Color(0xFFFB923C))
                         ),
                         startAngle = 180f,
                         sweepAngle = 180f,
                         useCenter = false,
-                        topLeft = androidx.compose.ui.geometry.Offset(0f, 6f),
-                        size = androidx.compose.ui.geometry.Size(w, (horizonY - 6f) * 2f),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        topLeft = Offset(0f, 6f),
+                        size = Size(w, (horizonY - 6f) * 2f),
+                        style = Stroke(
                             width = 4f,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            cap = StrokeCap.Round
                         )
                     )
-                    val sunProgress = if (weather.condition.isDay) 0.62f else 0.92f
+                    val sunProgress = weather.sunProgressFraction.coerceIn(0f, 1f)
                     val angleRad = Math.toRadians(180.0 - sunProgress * 180.0)
                     val rx = w / 2f
                     val ry = horizonY - 6f
-                    val sunX = rx + (rx * kotlin.math.cos(angleRad)).toFloat()
-                    val sunY = horizonY - (ry * kotlin.math.sin(angleRad)).toFloat()
+                    val sunX = rx + (rx * cos(angleRad)).toFloat()
+                    val sunY = horizonY - (ry * sin(angleRad)).toFloat()
                     drawCircle(
                         color = Color(0x55FDE047),
                         radius = 14f,
-                        center = androidx.compose.ui.geometry.Offset(sunX, sunY)
+                        center = Offset(sunX, sunY)
                     )
                     drawCircle(
                         color = Color(0xFFFDE047),
                         radius = 7f,
-                        center = androidx.compose.ui.geometry.Offset(sunX, sunY)
+                        center = Offset(sunX, sunY)
                     )
                 }
 

@@ -7,21 +7,18 @@ import com.example.model.LocationInfo
 import com.example.model.WeatherCondition
 import com.example.model.WeatherData
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 class WeatherRepository {
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
-        .build()
 
     private data class CachedWeather(
         val data: WeatherData,
@@ -29,7 +26,7 @@ class WeatherRepository {
     )
 
     private val weatherCache = ConcurrentHashMap<String, CachedWeather>()
-    private val cacheTtlMs = 10 * 60 * 1000L
+    private val cacheTtlMs = 5 * 60 * 1000L
 
     val popularLocations = listOf(
         LocationInfo(
@@ -119,234 +116,362 @@ class WeatherRepository {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext popularLocations
 
-        // Match from popular presets first
         val presetMatches = popularLocations.filter {
             it.name.contains(trimmed, ignoreCase = true) || it.country.contains(trimmed, ignoreCase = true)
         }
-        if (presetMatches.isNotEmpty()) {
-            return@withContext presetMatches
-        }
 
-        // Try Open-Meteo Geocoding
+        // Always query Open-Meteo Geocoding for accurate global cities & towns (plus merge presets)
         try {
             val encodedQuery = java.net.URLEncoder.encode(trimmed, "UTF-8")
-            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encodedQuery&count=5&language=en&format=json"
+            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encodedQuery&count=6&language=en&format=json"
             val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
+            HttpClientProvider.weatherClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     val json = JSONObject(response.body?.string() ?: "{}")
                     val results = json.optJSONArray("results")
                     if (results != null && results.length() > 0) {
                         val list = mutableListOf<LocationInfo>()
+                        list.addAll(presetMatches)
                         for (i in 0 until results.length()) {
                             val item = results.getJSONObject(i)
                             val name = item.getString("name")
-                            val country = item.optString("country", "")
+                            val admin1 = item.optString("admin1", "")
+                            val countryRaw = item.optString("country", "")
+                            val country = if (admin1.isNotBlank() && !admin1.equals(name, ignoreCase = true)) {
+                                "$admin1, $countryRaw".trimEnd(',', ' ')
+                            } else {
+                                countryRaw
+                            }
                             val lat = item.getDouble("latitude")
                             val lon = item.getDouble("longitude")
-                            list.add(
-                                LocationInfo(
-                                    name = name,
-                                    country = country,
-                                    latitude = lat,
-                                    longitude = lon,
-                                    landmarkClusterDescription = "$name architectural landmarks and iconic buildings miniature cluster",
-                                    iconicLandmarks = listOf("$name City Center", "Historic District", "Skyline Tower")
+                            val alreadyInPresets = list.any {
+                                it.name.equals(name, ignoreCase = true) &&
+                                    kotlin.math.abs(it.latitude - lat) < 0.25 &&
+                                    kotlin.math.abs(it.longitude - lon) < 0.25
+                            }
+                            if (!alreadyInPresets) {
+                                list.add(
+                                    LocationInfo(
+                                        name = name,
+                                        country = country,
+                                        latitude = lat,
+                                        longitude = lon,
+                                        landmarkClusterDescription = "$name architectural landmarks and vibrant neighborhood skyline",
+                                        iconicLandmarks = listOf("$name Center", "Local District", "Skyline View")
+                                    )
                                 )
-                            )
+                            }
                         }
-                        return@withContext list
+                        if (list.isNotEmpty()) return@withContext list
                     }
                 }
             }
         } catch (_: Exception) {
-            // fallback
+            // fallback to preset matches
         }
 
-        popularLocations.filter {
-            it.name.contains(trimmed, ignoreCase = true)
-        }
+        presetMatches
     }
 
     suspend fun getWeatherData(
         location: LocationInfo,
         forceRefresh: Boolean = false
     ): WeatherData = withContext(Dispatchers.IO) {
-        val cacheKey = "${location.name}_${location.latitude}_${location.longitude}"
+        val cacheKey = "${location.name}_${"%.3f".format(Locale.US, location.latitude)}_${"%.3f".format(Locale.US, location.longitude)}"
         if (!forceRefresh) {
             val cached = weatherCache[cacheKey]
             if (cached != null && (System.currentTimeMillis() - cached.timestampMs) < cacheTtlMs) {
                 return@withContext cached.data
             }
         }
+
         try {
-            val url = "https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}" +
-                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,surface_pressure,is_day" +
-                    "&hourly=temperature_2m,weather_code,precipitation_probability" +
-                    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset" +
-                    "&timezone=auto"
+            val (forecastJsonStr, aqiPair) = coroutineScope {
+                val forecastDeferred = async { fetchForecastJson(location.latitude, location.longitude) }
+                val aqiDeferred = async { fetchLiveAirQuality(location.latitude, location.longitude) }
+                forecastDeferred.await() to aqiDeferred.await()
+            }
 
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyString = response.body?.string() ?: ""
-                    val json = JSONObject(bodyString)
-                    val current = json.optJSONObject("current")
-                    if (current != null) {
-                    val temp = current.getDouble("temperature_2m")
-                    val feelsLike = current.optDouble("apparent_temperature", temp)
-                    val humidity = current.optInt("relative_humidity_2m", 55)
-                    val weatherCode = current.optInt("weather_code", 0)
-                    val windSpeed = current.optDouble("wind_speed_10m", 12.0)
-                    val pressure = current.optDouble("surface_pressure", 1013.0).roundToInt()
-                    val isDay = current.optInt("is_day", 1) == 1
-
-                    val condition = mapWmoCode(weatherCode, isDay)
-
-                    // Daily
-                    val dailyJson = json.optJSONObject("daily")
-                    val dailyList = mutableListOf<DailyForecast>()
-                    var maxTempToday = temp + 3.0
-                    var minTempToday = temp - 4.0
-                    var sunriseStr = "06:24 AM"
-                    var sunsetStr = "07:48 PM"
-
-                    if (dailyJson != null) {
-                        val times = dailyJson.optJSONArray("time")
-                        val maxTemps = dailyJson.optJSONArray("temperature_2m_max")
-                        val minTemps = dailyJson.optJSONArray("temperature_2m_min")
-                        val codes = dailyJson.optJSONArray("weather_code")
-                        val precipMax = dailyJson.optJSONArray("precipitation_probability_max")
-                        val sunrises = dailyJson.optJSONArray("sunrise")
-                        val sunsets = dailyJson.optJSONArray("sunset")
-
-                        if (maxTemps != null && maxTemps.length() > 0) {
-                            maxTempToday = maxTemps.getDouble(0)
-                        }
-                        if (minTemps != null && minTemps.length() > 0) {
-                            minTempToday = minTemps.getDouble(0)
-                        }
-                        if (sunrises != null && sunrises.length() > 0) {
-                            sunriseStr = formatTime(sunrises.getString(0))
-                        }
-                        if (sunsets != null && sunsets.length() > 0) {
-                            sunsetStr = formatTime(sunsets.getString(0))
-                        }
-
-                        val count = minOf(times?.length() ?: 0, 7)
-                        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                        val outDayFormat = java.text.SimpleDateFormat("EEE", java.util.Locale.US)
-
-                        for (i in 0 until count) {
-                            val timeStr = times?.optString(i, "") ?: ""
-                            val code = codes?.optInt(i, 0) ?: 0
-                            val max = maxTemps?.optDouble(i, temp + 2.0) ?: (temp + 2.0)
-                            val min = minTemps?.optDouble(i, temp - 3.0) ?: (temp - 3.0)
-                            val rainChance = precipMax?.optInt(i, 0) ?: 0
-
-                            val dayName = if (i == 0) {
-                                "Today"
-                            } else {
-                                try {
-                                    val parsedDate = sdf.parse(timeStr)
-                                    if (parsedDate != null) outDayFormat.format(parsedDate) else "Day ${i + 1}"
-                                } catch (_: Exception) {
-                                    "Day ${i + 1}"
-                                }
-                            }
-
-                            dailyList.add(
-                                DailyForecast(
-                                    dayOfWeek = dayName,
-                                    condition = mapWmoCode(code, true),
-                                    minTemp = min,
-                                    maxTemp = max,
-                                    precipitationChance = rainChance
-                                )
-                            )
-                        }
-                    }
-
-                    // Hourly (aligned from current local hour forward)
-                    val hourlyJson = json.optJSONObject("hourly")
-                    val hourlyList = mutableListOf<HourlyForecast>()
-                    if (hourlyJson != null) {
-                        val hTimes = hourlyJson.optJSONArray("time")
-                        val hTemps = hourlyJson.optJSONArray("temperature_2m")
-                        val hCodes = hourlyJson.optJSONArray("weather_code")
-                        val hPrecips = hourlyJson.optJSONArray("precipitation_probability")
-
-                        val totalHours = hTimes?.length() ?: 0
-                        val currentHourPrefix = current.optString("time", "").take(13) // YYYY-MM-DDTHH
-                        var startIdx = 0
-                        if (currentHourPrefix.isNotBlank() && totalHours > 0) {
-                            for (idx in 0 until totalHours) {
-                                val tStr = hTimes?.optString(idx, "") ?: ""
-                                if (tStr.take(13) >= currentHourPrefix) {
-                                    startIdx = idx
-                                    break
-                                }
-                            }
-                        }
-                        val endIdx = minOf(startIdx + 24, totalHours)
-                        for (i in startIdx until endIdx step 2) {
-                            val tString = hTimes?.optString(i, "") ?: ""
-                            val hTemp = hTemps?.optDouble(i, temp) ?: temp
-                            val hCode = hCodes?.optInt(i, weatherCode) ?: weatherCode
-                            val precip = hPrecips?.optInt(i, 0) ?: 0
-                            val hourPart = if (tString.contains("T")) {
-                                tString.substringAfter("T").take(5)
-                            } else {
-                                "${i % 24}:00"
-                            }
-                            val hourInt = hourPart.substringBefore(":").toIntOrNull() ?: 12
-                            val hourIsDay = hourInt in 6..19
-
-                            hourlyList.add(
-                                HourlyForecast(
-                                    time = if (i == startIdx) "Now" else hourPart,
-                                    temperature = hTemp,
-                                    condition = mapWmoCode(hCode, hourIsDay),
-                                    precipitationChance = precip
-                                )
-                            )
-                        }
-                    }
-
-                    val finalHourly = if (hourlyList.isNotEmpty()) hourlyList else getCuratedHourly(temp, condition)
-                    val (likelyCond, likelyText) = computeLikelyWeather(condition, finalHourly)
-                    val liveWeather = WeatherData(
-                        location = location,
-                        temperature = temp,
-                        condition = condition,
-                        conditionDescription = condition.title,
-                        likelyNextCondition = likelyCond,
-                        likelyNextSummary = likelyText,
-                        highTemp = maxTempToday,
-                        lowTemp = minTempToday,
-                        feelsLike = feelsLike,
-                        humidity = humidity,
-                        windSpeed = windSpeed,
-                        windDirection = "NW",
-                        uvIndex = if (isDay) 6 else 0,
-                        pressure = pressure,
-                        visibility = 10.0,
-                        airQualityIndex = 24,
-                        sunrise = sunriseStr,
-                        sunset = sunsetStr,
-                        hourly = finalHourly,
-                        daily = if (dailyList.isNotEmpty()) dailyList else getCuratedDaily(temp, condition)
-                    )
-                    weatherCache[cacheKey] = CachedWeather(liveWeather, System.currentTimeMillis())
-                    return@withContext liveWeather
-                    }
+            if (forecastJsonStr != null) {
+                val parsed = parseForecastResponse(
+                    bodyString = forecastJsonStr,
+                    location = location,
+                    aqi = aqiPair.first,
+                    pm25 = aqiPair.second
+                )
+                if (parsed != null) {
+                    weatherCache[cacheKey] = CachedWeather(parsed, System.currentTimeMillis())
+                    return@withContext parsed
                 }
             }
         } catch (_: Exception) {
-            // In case of network error, fallback to curated realistic data
+            // Fall through to cache or curated fallback
         }
 
-        getCuratedWeather(location)
+        weatherCache[cacheKey]?.data ?: getCuratedWeather(location)
+    }
+
+    private fun fetchForecastJson(lat: Double, lon: Double): String? {
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m,uv_index,visibility,is_day" +
+            "&hourly=temperature_2m,weather_code,precipitation_probability,is_day" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset" +
+            "&timezone=auto"
+        val request = Request.Builder().url(url).build()
+        return try {
+            HttpClientProvider.weatherClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchLiveAirQuality(lat: Double, lon: Double): Pair<Int, Double> {
+        val url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi,pm2_5"
+        val request = Request.Builder().url(url).build()
+        return try {
+            HttpClientProvider.weatherClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return 28 to 6.5
+                val json = JSONObject(response.body?.string() ?: "{}")
+                val cur = json.optJSONObject("current") ?: return 28 to 6.5
+                val aqi = cur.optInt("us_aqi", 28).coerceAtLeast(1)
+                val pm25 = cur.optDouble("pm2_5", 6.5).coerceAtLeast(0.0)
+                aqi to pm25
+            }
+        } catch (_: Exception) {
+            28 to 6.5
+        }
+    }
+
+    private fun parseForecastResponse(
+        bodyString: String,
+        location: LocationInfo,
+        aqi: Int,
+        pm25: Double
+    ): WeatherData? {
+        val json = JSONObject(bodyString)
+        val current = json.optJSONObject("current") ?: return null
+
+        val utcOffsetSeconds = json.optInt("utc_offset_seconds", 0)
+        val temp = current.getDouble("temperature_2m")
+        val feelsLike = current.optDouble("apparent_temperature", temp)
+        val humidity = current.optInt("relative_humidity_2m", 55)
+        val precipitationMm = current.optDouble("precipitation", 0.0)
+        val weatherCode = current.optInt("weather_code", 0)
+        val cloudCover = current.optInt("cloud_cover", 0)
+        val windSpeed = current.optDouble("wind_speed_10m", 12.0)
+        val windDeg = current.optDouble("wind_direction_10m", 0.0)
+        val windDirCompass = degreesToCompass(windDeg)
+        val pressure = current.optDouble("surface_pressure", 1013.0).roundToInt()
+        val isDay = current.optInt("is_day", 1) == 1
+        val uvIndexReal = current.optDouble("uv_index", if (isDay) 4.0 else 0.0).roundToInt()
+        val visibilityMeters = current.optDouble("visibility", 10_000.0)
+        val visibilityKm = ((visibilityMeters / 1000.0) * 10.0).roundToInt() / 10.0
+
+        val condition = mapWmoCode(weatherCode, isDay)
+
+        // Daily
+        val dailyJson = json.optJSONObject("daily")
+        val dailyList = mutableListOf<DailyForecast>()
+        var maxTempToday = temp + 3.0
+        var minTempToday = temp - 4.0
+        var sunriseIsoToday = ""
+        var sunsetIsoToday = ""
+        var sunriseStr = "06:24"
+        var sunsetStr = "19:48"
+
+        if (dailyJson != null) {
+            val times = dailyJson.optJSONArray("time")
+            val maxTemps = dailyJson.optJSONArray("temperature_2m_max")
+            val minTemps = dailyJson.optJSONArray("temperature_2m_min")
+            val codes = dailyJson.optJSONArray("weather_code")
+            val precipMax = dailyJson.optJSONArray("precipitation_probability_max")
+            val uvMaxArr = dailyJson.optJSONArray("uv_index_max")
+            val sunrises = dailyJson.optJSONArray("sunrise")
+            val sunsets = dailyJson.optJSONArray("sunset")
+
+            if (maxTemps != null && maxTemps.length() > 0) {
+                maxTempToday = maxTemps.getDouble(0)
+            }
+            if (minTemps != null && minTemps.length() > 0) {
+                minTempToday = minTemps.getDouble(0)
+            }
+            if (sunrises != null && sunrises.length() > 0) {
+                sunriseIsoToday = sunrises.getString(0)
+                sunriseStr = formatTime(sunriseIsoToday)
+            }
+            if (sunsets != null && sunsets.length() > 0) {
+                sunsetIsoToday = sunsets.getString(0)
+                sunsetStr = formatTime(sunsetIsoToday)
+            }
+
+            val count = minOf(times?.length() ?: 0, 7)
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val outDayFormat = SimpleDateFormat("EEE", Locale.US)
+
+            for (i in 0 until count) {
+                val timeStr = times?.optString(i, "") ?: ""
+                val code = codes?.optInt(i, 0) ?: 0
+                val max = maxTemps?.optDouble(i, temp + 2.0) ?: (temp + 2.0)
+                val min = minTemps?.optDouble(i, temp - 3.0) ?: (temp - 3.0)
+                val rainChance = precipMax?.optInt(i, 0) ?: 0
+                val uvMax = uvMaxArr?.optDouble(i, 4.0) ?: 4.0
+                val daySunrise = formatTime(sunrises?.optString(i, "") ?: "")
+                val daySunset = formatTime(sunsets?.optString(i, "") ?: "")
+
+                val dayName = if (i == 0) {
+                    "Today"
+                } else {
+                    try {
+                        val parsedDate = sdf.parse(timeStr)
+                        if (parsedDate != null) outDayFormat.format(parsedDate) else "Day ${i + 1}"
+                    } catch (_: Exception) {
+                        "Day ${i + 1}"
+                    }
+                }
+
+                dailyList.add(
+                    DailyForecast(
+                        dayOfWeek = dayName,
+                        condition = mapWmoCode(code, true),
+                        minTemp = min,
+                        maxTemp = max,
+                        precipitationChance = rainChance,
+                        uvIndexMax = uvMax,
+                        sunrise = daySunrise,
+                        sunset = daySunset
+                    )
+                )
+            }
+        }
+
+        // Hourly (aligned from current local hour forward)
+        val hourlyJson = json.optJSONObject("hourly")
+        val hourlyList = mutableListOf<HourlyForecast>()
+        if (hourlyJson != null) {
+            val hTimes = hourlyJson.optJSONArray("time")
+            val hTemps = hourlyJson.optJSONArray("temperature_2m")
+            val hCodes = hourlyJson.optJSONArray("weather_code")
+            val hPrecips = hourlyJson.optJSONArray("precipitation_probability")
+            val hIsDayArr = hourlyJson.optJSONArray("is_day")
+
+            val totalHours = hTimes?.length() ?: 0
+            val currentHourPrefix = current.optString("time", "").take(13) // YYYY-MM-DDTHH
+            var startIdx = 0
+            if (currentHourPrefix.isNotBlank() && totalHours > 0) {
+                for (idx in 0 until totalHours) {
+                    val tStr = hTimes?.optString(idx, "") ?: ""
+                    if (tStr.take(13) >= currentHourPrefix) {
+                        startIdx = idx
+                        break
+                    }
+                }
+            }
+            val endIdx = minOf(startIdx + 24, totalHours)
+            for (i in startIdx until endIdx step 2) {
+                val tString = hTimes?.optString(i, "") ?: ""
+                val hTemp = hTemps?.optDouble(i, temp) ?: temp
+                val hCode = hCodes?.optInt(i, weatherCode) ?: weatherCode
+                val precip = hPrecips?.optInt(i, 0) ?: 0
+                val hourPart = if (tString.contains("T")) {
+                    tString.substringAfter("T").take(5)
+                } else {
+                    "${i % 24}:00"
+                }
+                val hourInt = hourPart.substringBefore(":").toIntOrNull() ?: 12
+                val hourIsDay = if (hIsDayArr != null && i < hIsDayArr.length()) {
+                    hIsDayArr.optInt(i, 1) == 1
+                } else {
+                    hourInt in 6..19
+                }
+
+                hourlyList.add(
+                    HourlyForecast(
+                        time = if (i == startIdx) "Now" else hourPart,
+                        temperature = hTemp,
+                        condition = mapWmoCode(hCode, hourIsDay),
+                        precipitationChance = precip
+                    )
+                )
+            }
+        }
+
+        val finalHourly = if (hourlyList.isNotEmpty()) hourlyList else getCuratedHourly(temp, condition)
+        val (likelyCond, likelyText) = computeLikelyWeather(condition, finalHourly)
+        val sunProgress = computeSunProgress(
+            currentIso = current.optString("time", ""),
+            sunriseIso = sunriseIsoToday,
+            sunsetIso = sunsetIsoToday,
+            isDay = isDay
+        )
+
+        return WeatherData(
+            location = location,
+            temperature = temp,
+            condition = condition,
+            conditionDescription = condition.title,
+            likelyNextCondition = likelyCond,
+            likelyNextSummary = likelyText,
+            highTemp = maxTempToday,
+            lowTemp = minTempToday,
+            feelsLike = feelsLike,
+            humidity = humidity,
+            windSpeed = windSpeed,
+            windDirection = windDirCompass,
+            uvIndex = uvIndexReal,
+            pressure = pressure,
+            visibility = visibilityKm,
+            airQualityIndex = aqi,
+            sunrise = sunriseStr,
+            sunset = sunsetStr,
+            hourly = finalHourly,
+            daily = if (dailyList.isNotEmpty()) dailyList else getCuratedDaily(temp, condition),
+            isLive = true,
+            lastUpdatedEpochMs = System.currentTimeMillis(),
+            utcOffsetSeconds = utcOffsetSeconds,
+            cloudCoverPercent = cloudCover,
+            precipitationMm = precipitationMm,
+            pm25 = pm25,
+            sunProgressFraction = sunProgress
+        )
+    }
+
+    private fun computeSunProgress(
+        currentIso: String,
+        sunriseIso: String,
+        sunsetIso: String,
+        isDay: Boolean
+    ): Float {
+        val nowMins = parseMinutesOfDay(currentIso)
+        val riseMins = parseMinutesOfDay(sunriseIso)
+        val setMins = parseMinutesOfDay(sunsetIso)
+        if (nowMins == null || riseMins == null || setMins == null || setMins <= riseMins) {
+            return if (isDay) 0.55f else 0.96f
+        }
+        return ((nowMins - riseMins).toFloat() / (setMins - riseMins).toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun parseMinutesOfDay(iso: String): Int? {
+        if (!iso.contains("T")) return null
+        val hm = iso.substringAfter("T").take(5)
+        val parts = hm.split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        return h * 60 + m
+    }
+
+    private fun degreesToCompass(deg: Double): String {
+        val directions = arrayOf(
+            "N", "NNE", "NE", "ENE",
+            "E", "ESE", "SE", "SSE",
+            "S", "SSW", "SW", "WSW",
+            "W", "WNW", "NW", "NNW"
+        )
+        val normalized = ((deg % 360.0) + 360.0) % 360.0
+        val idx = ((normalized / 22.5) + 0.5).toInt() % 16
+        return directions[idx]
     }
 
     private fun formatTime(isoDateTime: String): String {
@@ -402,10 +527,13 @@ class WeatherRepository {
             pressure = 1014,
             visibility = 10.0,
             airQualityIndex = 28,
-            sunrise = "06:15 AM",
-            sunset = "07:52 PM",
+            sunrise = "06:15",
+            sunset = "19:52",
             hourly = curatedHourly,
-            daily = getCuratedDaily(baseTemp, condition)
+            daily = getCuratedDaily(baseTemp, condition),
+            isLive = false,
+            lastUpdatedEpochMs = System.currentTimeMillis(),
+            sunProgressFraction = 0.56f
         )
     }
 
@@ -465,13 +593,13 @@ class WeatherRepository {
     }
 
     private fun getCuratedDaily(baseTemp: Double, baseCondition: WeatherCondition): List<DailyForecast> {
-        val outDayFormat = java.text.SimpleDateFormat("EEE", java.util.Locale.US)
+        val outDayFormat = SimpleDateFormat("EEE", Locale.US)
         val days = (0 until 7).map { offset ->
             if (offset == 0) {
                 "Today"
             } else {
-                val cal = java.util.Calendar.getInstance()
-                cal.add(java.util.Calendar.DAY_OF_YEAR, offset)
+                val cal = Calendar.getInstance()
+                cal.add(Calendar.DAY_OF_YEAR, offset)
                 outDayFormat.format(cal.time)
             }
         }
@@ -490,7 +618,10 @@ class WeatherRepository {
                 condition = conditions[idx % conditions.size],
                 minTemp = (baseTemp - 3.5 + (idx % 3) * 0.5).roundToInt().toDouble(),
                 maxTemp = (baseTemp + 3.2 + (idx % 4) * 0.6).roundToInt().toDouble(),
-                precipitationChance = if (conditions[idx % conditions.size] == WeatherCondition.RAINY) 60 else (10 + (idx * 5) % 25)
+                precipitationChance = if (conditions[idx % conditions.size] == WeatherCondition.RAINY) 60 else (10 + (idx * 5) % 25),
+                uvIndexMax = if (conditions[idx % conditions.size] == WeatherCondition.SUNNY) 6.5 else 3.5,
+                sunrise = "06:15",
+                sunset = "19:52"
             )
         }
     }

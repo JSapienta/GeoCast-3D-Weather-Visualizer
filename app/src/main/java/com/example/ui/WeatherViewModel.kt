@@ -7,12 +7,17 @@ import com.example.audio.AmbientMusicPlayer
 import com.example.data.DeviceLocationHelper
 import com.example.data.FavoritesRepository
 import com.example.data.GeminiDioramaRepository
+import com.example.data.LocalDelicaciesRepository
+import com.example.data.LocationDisabledException
+import com.example.data.NetworkMonitor
 import com.example.data.WeatherRepository
 import com.example.model.GeminiDioramaState
 import com.example.model.GeminiWeatherAdvice
+import com.example.model.LocalDelicaciesState
 import com.example.model.LocationInfo
 import com.example.model.MusicTrack
 import com.example.model.MusicUiState
+import com.example.model.NetworkConnectionType
 import com.example.model.SceneRealismMode
 import com.example.model.WeatherCondition
 import com.example.model.WeatherData
@@ -32,6 +37,8 @@ data class WeatherUiState(
     val isWeatherLoading: Boolean = false,
     val isLocatingUser: Boolean = false,
     val locationNotice: String? = null,
+    val locationSettingsRequired: Boolean = false,
+    val networkType: NetworkConnectionType = NetworkConnectionType.WIFI,
     val isRefreshing: Boolean = false,
     val searchQuery: String = "",
     val searchSuggestions: List<LocationInfo> = emptyList(),
@@ -49,14 +56,17 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     private val weatherRepository = WeatherRepository()
     private val geminiRepository = GeminiDioramaRepository()
+    private val delicaciesRepository = LocalDelicaciesRepository()
     private val favoritesRepository = FavoritesRepository(application.applicationContext)
     private val deviceLocationHelper = DeviceLocationHelper(application.applicationContext)
+    private val networkMonitor = NetworkMonitor(application.applicationContext)
     private val musicPlayer = AmbientMusicPlayer()
 
     private val _uiState = MutableStateFlow(
         WeatherUiState(
             selectedLocation = weatherRepository.popularLocations[0],
-            weatherData = weatherRepository.getCuratedWeather(weatherRepository.popularLocations[0])
+            weatherData = weatherRepository.getCuratedWeather(weatherRepository.popularLocations[0]),
+            networkType = networkMonitor.connectionType.value
         )
     )
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
@@ -73,6 +83,14 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     private val _adviceState = MutableStateFlow(GeminiWeatherAdvice())
     val adviceState: StateFlow<GeminiWeatherAdvice> = _adviceState.asStateFlow()
 
+    private val _delicaciesState = MutableStateFlow(
+        delicaciesRepository.getInstantDelicacies(
+            location = weatherRepository.popularLocations[0],
+            condition = WeatherCondition.SUNNY
+        )
+    )
+    val delicaciesState: StateFlow<LocalDelicaciesState> = _delicaciesState.asStateFlow()
+
     private val _musicState = MutableStateFlow(MusicUiState())
     val musicState: StateFlow<MusicUiState> = _musicState.asStateFlow()
 
@@ -82,21 +100,34 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     private var weatherJob: Job? = null
     private var dioramaJob: Job? = null
     private var adviceJob: Job? = null
+    private var delicaciesJob: Job? = null
     private var locationJob: Job? = null
     private var generationCounter = 0
 
     init {
-        observePreferences()
-        if (deviceLocationHelper.hasLocationPermission()) {
-            fetchCurrentLocationWeather()
-        } else {
-            loadLocationData(_uiState.value.selectedLocation, forceRefresh = false)
-        }
+        networkMonitor.start()
+        observeNetworkConnectivity()
+        observePreferencesAndBootstrap()
     }
 
     fun hasLocationPermission(): Boolean = deviceLocationHelper.hasLocationPermission()
 
-    private fun observePreferences() {
+    private fun observeNetworkConnectivity() {
+        viewModelScope.launch {
+            var previousType = networkMonitor.connectionType.value
+            networkMonitor.connectionType.collect { currentType ->
+                _uiState.update { it.copy(networkType = currentType) }
+                val reconnected = previousType == NetworkConnectionType.OFFLINE &&
+                    currentType != NetworkConnectionType.OFFLINE
+                previousType = currentType
+                if (reconnected) {
+                    refreshWeather()
+                }
+            }
+        }
+    }
+
+    private fun observePreferencesAndBootstrap() {
         viewModelScope.launch {
             favoritesRepository.favoriteLocationsFlow.collect { favs ->
                 _uiState.update { it.copy(favoriteLocations = favs) }
@@ -107,8 +138,20 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             val musicPlaying = favoritesRepository.musicPlayingFlow.first()
             val musicTrack = favoritesRepository.musicTrackFlow.first()
             val musicVolume = favoritesRepository.musicVolumeFlow.first()
+            val lastLoc = favoritesRepository.lastSelectedLocationFlow.first()
 
-            _uiState.update { it.copy(isCelsius = isCelsius) }
+            _uiState.update { state ->
+                val targetLoc = if (lastLoc != null && !lastLoc.isCurrentLocation) {
+                    lastLoc
+                } else {
+                    state.selectedLocation
+                }
+                state.copy(
+                    isCelsius = isCelsius,
+                    selectedLocation = targetLoc,
+                    weatherData = weatherRepository.getCuratedWeather(targetLoc)
+                )
+            }
             _musicState.update {
                 it.copy(
                     isPlaying = musicPlaying,
@@ -119,13 +162,25 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             musicPlayer.setTrack(musicTrack)
             musicPlayer.setVolume(musicVolume)
             musicPlayer.setPlaying(musicPlaying)
+
+            if (deviceLocationHelper.hasLocationPermission()) {
+                fetchCurrentLocationWeather()
+            } else {
+                loadLocationData(_uiState.value.selectedLocation, forceRefresh = false)
+            }
         }
     }
 
     fun fetchCurrentLocationWeather() {
         locationJob?.cancel()
         locationJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLocatingUser = true, locationNotice = null) }
+            _uiState.update {
+                it.copy(
+                    isLocatingUser = true,
+                    locationNotice = null,
+                    locationSettingsRequired = false
+                )
+            }
             val result = deviceLocationHelper.getCurrentLocationInfo()
             result.onSuccess { currentLoc ->
                 _uiState.update {
@@ -134,16 +189,20 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         selectedLocation = currentLoc,
                         isLocatingUser = false,
                         locationNotice = null,
+                        locationSettingsRequired = false,
                         searchQuery = "",
                         searchSuggestions = emptyList(),
                         weatherData = weatherRepository.getCuratedWeather(currentLoc)
                     )
                 }
+                favoritesRepository.saveLastSelectedLocation(currentLoc)
                 loadLocationData(currentLoc, forceRefresh = true)
             }.onFailure { err ->
+                val settingsNeeded = err is LocationDisabledException
                 _uiState.update {
                     it.copy(
                         isLocatingUser = false,
+                        locationSettingsRequired = settingsNeeded,
                         locationNotice = err.message ?: "Unable to read GPS location. Check device Location settings."
                     )
                 }
@@ -158,13 +217,17 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 isLocatingUser = false,
-                locationNotice = "Location permission denied. Enable location access to view weather at your exact spot, or search any city."
+                locationSettingsRequired = false,
+                locationNotice = "Location permission denied. Tap the GPS icon anytime or search any city."
             )
+        }
+        if (_uiState.value.weatherData?.isLive != true) {
+            loadLocationData(_uiState.value.selectedLocation, forceRefresh = false)
         }
     }
 
     fun dismissLocationNotice() {
-        _uiState.update { it.copy(locationNotice = null) }
+        _uiState.update { it.copy(locationNotice = null, locationSettingsRequired = false) }
     }
 
     fun selectLocation(location: LocationInfo) {
@@ -175,8 +238,12 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 searchSuggestions = emptyList(),
                 isSearching = false,
                 locationNotice = null,
+                locationSettingsRequired = false,
                 weatherData = weatherRepository.getCuratedWeather(location)
             )
+        }
+        viewModelScope.launch {
+            favoritesRepository.saveLastSelectedLocation(location)
         }
         loadLocationData(location, forceRefresh = false)
     }
@@ -193,6 +260,10 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         weatherJob?.cancel()
         dioramaJob?.cancel()
         adviceJob?.cancel()
+        delicaciesJob?.cancel()
+        val initialCondition = _uiState.value.weatherData?.condition ?: WeatherCondition.SUNNY
+        _delicaciesState.value = delicaciesRepository.getInstantDelicacies(location, initialCondition)
+
         weatherJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -214,7 +285,9 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             _dioramaState.value = readyShowcase
+            _delicaciesState.value = delicaciesRepository.getInstantDelicacies(location, weather.condition)
             fetchWeatherAdvice(weather)
+            loadLocalDelicacies(weather, forceRefresh = forceRefresh)
         }
     }
 
@@ -319,6 +392,32 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshLocalDelicacies(weather: WeatherData? = _uiState.value.weatherData) {
+        val targetWeather = weather ?: return
+        loadLocalDelicacies(targetWeather, forceRefresh = true)
+    }
+
+    private fun loadLocalDelicacies(weather: WeatherData, forceRefresh: Boolean) {
+        delicaciesJob?.cancel()
+        delicaciesJob = viewModelScope.launch {
+            _delicaciesState.update { current ->
+                val base = if (current.locationName.equals(weather.location.name, ignoreCase = true) &&
+                    current.delicacies.isNotEmpty()
+                ) {
+                    current
+                } else {
+                    delicaciesRepository.getInstantDelicacies(weather.location, weather.condition)
+                }
+                base.copy(isLoading = true, error = null)
+            }
+            val result = delicaciesRepository.fetchLocalDelicacies(
+                weather = weather,
+                forceRefresh = forceRefresh
+            )
+            _delicaciesState.value = result
+        }
+    }
+
     fun toggleMusicPlayback() {
         val next = !_musicState.value.isPlaying
         _musicState.update { it.copy(isPlaying = next) }
@@ -357,6 +456,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        networkMonitor.stop()
         musicPlayer.release()
     }
 }

@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,8 +27,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,6 +52,7 @@ import com.example.ui.components.FullscreenDioramaDialog
 import com.example.ui.components.GeminiAdvisorCard
 import com.example.ui.components.GeminiDioramaControls
 import com.example.ui.components.HourlyForecastView
+import com.example.ui.components.LocalDelicaciesCard
 import com.example.ui.components.WeatherDetailsGrid
 import com.example.ui.components.WeatherHeader
 
@@ -57,17 +64,40 @@ fun WeatherVisualizerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val dioramaState by viewModel.dioramaState.collectAsStateWithLifecycle()
     val adviceState by viewModel.adviceState.collectAsStateWithLifecycle()
+    val delicaciesState by viewModel.delicaciesState.collectAsStateWithLifecycle()
     val musicState by viewModel.musicState.collectAsStateWithLifecycle()
+
+    var hasRequestedStartupPermission by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
             viewModel.fetchCurrentLocationWeather()
         } else {
             viewModel.onLocationPermissionDenied()
+        }
+    }
+
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (viewModel.hasLocationPermission()) {
+            viewModel.fetchCurrentLocationWeather()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasRequestedStartupPermission && !viewModel.hasLocationPermission()) {
+            hasRequestedStartupPermission = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                )
+            )
         }
     }
 
@@ -83,6 +113,15 @@ fun WeatherVisualizerScreen(
                     )
                 )
             }
+        }
+    }
+
+    val openLocationSettings = remember(locationSettingsLauncher) {
+        {
+            runCatching {
+                locationSettingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
+            Unit
         }
     }
 
@@ -112,7 +151,7 @@ fun WeatherVisualizerScreen(
     val isFavorite = remember(uiState.favoriteLocations, uiState.selectedLocation) {
         uiState.favoriteLocations.any {
             it.name.equals(uiState.selectedLocation.name, ignoreCase = true) &&
-                    it.country.equals(uiState.selectedLocation.country, ignoreCase = true)
+                it.country.equals(uiState.selectedLocation.country, ignoreCase = true)
         }
     }
 
@@ -146,6 +185,8 @@ fun WeatherVisualizerScreen(
                     isWeatherLoading = uiState.isWeatherLoading,
                     isLocatingUser = uiState.isLocatingUser,
                     locationNotice = uiState.locationNotice,
+                    locationSettingsRequired = uiState.locationSettingsRequired,
+                    onOpenLocationSettings = openLocationSettings,
                     onDismissLocationNotice = viewModel::dismissLocationNotice,
                     onUseCurrentLocation = requestOrFetchMyLocation,
                     currentDeviceLocation = uiState.currentDeviceLocation,
@@ -155,6 +196,9 @@ fun WeatherVisualizerScreen(
                     onSelectLocation = viewModel::selectLocation,
                     isCelsius = uiState.isCelsius,
                     onToggleUnit = viewModel::toggleTemperatureUnit,
+                    networkType = uiState.networkType,
+                    isLiveWeather = uiState.weatherData?.isLive == true,
+                    lastUpdatedEpochMs = uiState.weatherData?.lastUpdatedEpochMs,
                     musicState = musicState,
                     onToggleMusicPlay = viewModel::toggleMusicPlayback,
                     onToggleMusicExpand = viewModel::toggleMusicPanelExpanded,
@@ -233,6 +277,14 @@ fun WeatherVisualizerScreen(
                                     cityName = weather.location.name,
                                     advice = adviceState,
                                     onRefresh = { viewModel.fetchWeatherAdvice(weather) }
+                                )
+                            }
+
+                            item(key = "local_delicacies") {
+                                LocalDelicaciesCard(
+                                    location = uiState.selectedLocation,
+                                    delicaciesState = delicaciesState,
+                                    onRefresh = { viewModel.refreshLocalDelicacies(weather) }
                                 )
                             }
 

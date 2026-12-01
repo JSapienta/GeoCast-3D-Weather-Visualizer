@@ -18,9 +18,8 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Lightweight, zero-dependency procedural ambient synthesizer using AudioTrack.
- * Generates warm polyphonic synth pads, Rhodes-style chords, and gentle melodies
- * off the main thread without requiring external audio assets or network streams.
+ * Ultra-lightweight procedural ambient synthesizer using a precomputed sine wavetable
+ * and AudioTrack on a background dispatcher so UI rendering remains completely fluid.
  */
 class AmbientMusicPlayer {
 
@@ -40,7 +39,20 @@ class AmbientMusicPlayer {
     private var targetVolume: Float = 0.55f
 
     private val sampleRate = 22050
-    private val chunkSamples = 1024
+    private val chunkSamples = 2048
+
+    companion object {
+        private const val TABLE_SIZE = 2048
+        private const val TABLE_MASK = TABLE_SIZE - 1
+        private val SIN_TABLE = DoubleArray(TABLE_SIZE) { idx ->
+            sin(2.0 * PI * idx / TABLE_SIZE)
+        }
+
+        private fun fastSin(cycles: Double): Double {
+            val idx = ((cycles * TABLE_SIZE).toLong() and TABLE_MASK.toLong()).toInt()
+            return SIN_TABLE[idx]
+        }
+    }
 
     fun setTrack(track: MusicTrack) {
         currentTrack = track
@@ -106,30 +118,29 @@ class AmbientMusicPlayer {
                 var rainFilter = 0f
                 val rng = Random(42)
 
-                // Warm lush chord progressions (frequencies in Hz)
                 val lofiChords = arrayOf(
-                    doubleArrayOf(174.61, 220.00, 261.63, 329.63, 392.00), // Fmaj9
-                    doubleArrayOf(164.81, 196.00, 246.94, 293.66, 392.00), // Em7
-                    doubleArrayOf(146.83, 174.61, 220.00, 261.63, 329.63), // Dm9
-                    doubleArrayOf(130.81, 196.00, 246.94, 293.66, 329.63)  // Cmaj9
+                    doubleArrayOf(174.61, 220.00, 261.63, 329.63, 392.00),
+                    doubleArrayOf(164.81, 196.00, 246.94, 293.66, 392.00),
+                    doubleArrayOf(146.83, 174.61, 220.00, 261.63, 329.63),
+                    doubleArrayOf(130.81, 196.00, 246.94, 293.66, 329.63)
                 )
                 val cosmicChords = arrayOf(
-                    doubleArrayOf(110.00, 164.81, 220.00, 329.63, 440.00), // A5/9
-                    doubleArrayOf(98.00, 146.83, 196.00, 293.66, 392.00),  // Gsus2
-                    doubleArrayOf(130.81, 196.00, 261.63, 392.00, 493.88), // Cmaj7
-                    doubleArrayOf(123.47, 185.00, 246.94, 369.99, 440.00)  // Bm7
+                    doubleArrayOf(110.00, 164.81, 220.00, 329.63, 440.00),
+                    doubleArrayOf(98.00, 146.83, 196.00, 293.66, 392.00),
+                    doubleArrayOf(130.81, 196.00, 261.63, 392.00, 493.88),
+                    doubleArrayOf(123.47, 185.00, 246.94, 369.99, 440.00)
                 )
                 val sunsetChords = arrayOf(
-                    doubleArrayOf(196.00, 246.94, 293.66, 369.99, 440.00), // Gmaj9
-                    doubleArrayOf(164.81, 207.65, 246.94, 329.63, 392.00), // Emaj/min
-                    doubleArrayOf(174.61, 220.00, 261.63, 349.23, 440.00), // Fmaj7
-                    doubleArrayOf(146.83, 220.00, 261.63, 329.63, 392.00)  // Dm11
+                    doubleArrayOf(196.00, 246.94, 293.66, 369.99, 440.00),
+                    doubleArrayOf(164.81, 207.65, 246.94, 329.63, 392.00),
+                    doubleArrayOf(174.61, 220.00, 261.63, 349.23, 440.00),
+                    doubleArrayOf(146.83, 220.00, 261.63, 329.63, 392.00)
                 )
                 val rainyChords = arrayOf(
-                    doubleArrayOf(130.81, 155.56, 196.00, 233.08, 293.66), // Cm9
-                    doubleArrayOf(103.83, 130.81, 155.56, 196.00, 233.08), // Abmaj9
-                    doubleArrayOf(116.54, 146.83, 174.61, 207.65, 261.63), // Bb6/9
-                    doubleArrayOf(98.00, 116.54, 146.83, 174.61, 220.00)   // Gm9
+                    doubleArrayOf(130.81, 155.56, 196.00, 233.08, 293.66),
+                    doubleArrayOf(103.83, 130.81, 155.56, 196.00, 233.08),
+                    doubleArrayOf(116.54, 146.83, 174.61, 207.65, 261.63),
+                    doubleArrayOf(98.00, 116.54, 146.83, 174.61, 220.00)
                 )
 
                 val lofiMelody = doubleArrayOf(523.25, 659.25, 587.33, 440.00, 493.88, 659.25, 783.99, 587.33)
@@ -152,14 +163,13 @@ class AmbientMusicPlayer {
 
                     for (i in 0 until chunkSamples) {
                         val t = sampleIndex.toDouble() / sampleRate
-                        val chordFloatIdx = (t / chordDurationSec)
+                        val chordFloatIdx = t / chordDurationSec
                         val chordIdx = chordFloatIdx.toInt() % chords.size
                         val nextChordIdx = (chordIdx + 1) % chords.size
-                        val chordPhase = (chordFloatIdx - chordFloatIdx.toInt())
+                        val chordPhase = chordFloatIdx - chordFloatIdx.toInt()
 
-                        // Smooth crossfade & gentle breathing envelope across each bar
                         val crossfade = if (chordPhase > 0.85) ((chordPhase - 0.85) / 0.15) else 0.0
-                        val barEnvelope = 0.72 + 0.28 * sin(PI * chordPhase)
+                        val barEnvelope = 0.72 + 0.28 * fastSin(chordPhase * 0.5)
 
                         val currentChord = chords[chordIdx]
                         val nextChord = chords[nextChordIdx]
@@ -169,16 +179,15 @@ class AmbientMusicPlayer {
                             val freqA = currentChord[n]
                             val freqB = nextChord[n]
                             val detune = 1.0 + (n - 2) * 0.0018
-                            val waveA = sin(2.0 * PI * freqA * detune * t) +
-                                    0.25 * sin(4.0 * PI * freqA * t)
-                            val waveB = sin(2.0 * PI * freqB * detune * t) +
-                                    0.25 * sin(4.0 * PI * freqB * t)
+                            val cycA = freqA * detune * t
+                            val cycB = freqB * detune * t
+                            val waveA = fastSin(cycA) + 0.25 * fastSin(freqA * 2.0 * t)
+                            val waveB = fastSin(cycB) + 0.25 * fastSin(freqB * 2.0 * t)
                             val weight = if (n == 0) 0.34 else 0.165
                             padSample += ((1.0 - crossfade) * waveA + crossfade * waveB) * weight
                         }
                         padSample *= barEnvelope
 
-                        // Gentle plucked melody / bell overtone
                         val stepFloat = t / noteStepSec
                         val stepIdx = stepFloat.toInt()
                         val stepPhase = stepFloat - stepIdx
@@ -186,28 +195,26 @@ class AmbientMusicPlayer {
                         val melodySample = when (track) {
                             MusicTrack.LOFI_CHILL -> {
                                 val f = lofiMelody[stepIdx % lofiMelody.size]
-                                sin(2.0 * PI * f * t) * noteEnv * 0.16
+                                fastSin(f * t) * noteEnv * 0.16
                             }
                             MusicTrack.SUNSET_GROOVE -> {
                                 val f = sunsetBell[stepIdx % sunsetBell.size]
-                                (sin(2.0 * PI * f * t) + 0.2 * sin(6.0 * PI * f * t)) * noteEnv * 0.14
+                                (fastSin(f * t) + 0.2 * fastSin(3.0 * f * t)) * noteEnv * 0.14
                             }
                             MusicTrack.COSMIC_DRIFT -> {
-                                val lfo = 0.5 + 0.5 * sin(2.0 * PI * 0.12 * t)
-                                sin(2.0 * PI * 659.25 * t) * lfo * 0.08
+                                val lfo = 0.5 + 0.5 * fastSin(0.12 * t)
+                                fastSin(659.25 * t) * lfo * 0.08
                             }
                             MusicTrack.RAINY_LOUNGE -> {
-                                // Soft filtered rain texture + delicate Rhodes ping
                                 val white = rng.nextFloat() * 2f - 1f
                                 rainFilter = rainFilter * 0.92f + white * 0.08f
                                 val ping = if (stepIdx % 2 == 0) {
-                                    sin(2.0 * PI * 587.33 * t) * noteEnv * 0.11
+                                    fastSin(587.33 * t) * noteEnv * 0.11
                                 } else 0.0
                                 rainFilter * 0.14 + ping
                             }
                         }
 
-                        // Soft warm limiting & volume smoothing (no clicks/pops)
                         smoothGain += (targetVolume - smoothGain) * 0.002f
                         val mixed = (padSample + melodySample) * smoothGain * 0.42
                         val clamped = mixed.coerceIn(-0.95, 0.95)

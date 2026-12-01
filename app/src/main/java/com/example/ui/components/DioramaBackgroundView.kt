@@ -76,13 +76,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.model.GeminiDioramaState
 import com.example.model.GeminiDioramaStyle
@@ -597,10 +598,12 @@ fun DioramaArtworkLayer(
         }
     }
 
+    val context = LocalContext.current
+
     Box(modifier = modifier) {
         Crossfade(
             targetState = Pair(dioramaState.bitmap, chosenDrawableRes),
-            animationSpec = tween(420),
+            animationSpec = tween(360),
             label = "diorama_artwork_crossfade"
         ) { (bitmap, drawableRes) ->
             if (bitmap != null) {
@@ -611,8 +614,14 @@ fun DioramaArtworkLayer(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Image(
-                    painter = painterResource(id = drawableRes),
+                val imageRequest = remember(drawableRes, context) {
+                    ImageRequest.Builder(context)
+                        .data(drawableRes)
+                        .crossfade(250)
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = "Realistic ${condition.title} streetlife scene for ${location.name}",
                     contentScale = ContentScale.Crop,
                     colorFilter = ColorFilter.colorMatrix(colorMatrix),
